@@ -60,14 +60,15 @@ const lignes = (r) => r.events.map((e) => `${e.role}|${e.category}|${e.action}|$
     visite('aaaa000000000002', 'ars', [connexion]),
     visite('aaaa000000000003', 'regional', [connexion]),
     visite('aaaa000000000004', null, [connexion]),         // rôle absent : compte en global seulement
-    visite('aaaa000000000005', 'central', [['recherche', 'simple']]), // sans connexion : pas régulier
+    visite('aaaa000000000005', 'central', [['recherche', 'simple']]), // rôle sans event de connexion : régulier (session prouvée par le rôle)
+    visite('aaaa000000000006', null, [['recherche', 'simple']]),      // ni rôle ni connexion : pas régulier
   ] }]);
-  verifier(`visitorId lu : 4 réguliers distincts en global (obtenu ${kpi(r, 'global').utilisateurs_reguliers})`,
-    kpi(r, 'global').utilisateurs_reguliers === 4);
+  verifier(`visitorId lu : 5 réguliers distincts en global (obtenu ${kpi(r, 'global').utilisateurs_reguliers})`,
+    kpi(r, 'global').utilisateurs_reguliers === 5);
   verifier(`visitorId lu : 2 réguliers ARS distincts (obtenu ${kpi(r, 'ars').utilisateurs_reguliers})`,
     kpi(r, 'ars').utilisateurs_reguliers === 2);
-  verifier('visitorId lu : 1 référent régional, 0 central',
-    kpi(r, 'regional').utilisateurs_reguliers === 1 && kpi(r, 'central').utilisateurs_reguliers === 0);
+  verifier('visitorId lu : 1 référent régional, 1 central (sans event de connexion)',
+    kpi(r, 'regional').utilisateurs_reguliers === 1 && kpi(r, 'central').utilisateurs_reguliers === 1);
   verifier('connexions : les 5 events sont comptés, doublons compris',
     r.events.filter((e) => e.category === 'session').reduce((s, e) => s + e.count, 0) === 5);
   verifier('aucune connexion anonyme signalée', r.connexionsAnonymes === 0);
@@ -90,7 +91,7 @@ const lignes = (r) => r.events.map((e) => `${e.role}|${e.category}|${e.action}|$
   const inverse = build([{ month: MOIS, visits: [visite(vid, 'regional', [[...connexion, '', null, T_03]]), visite(vid, 'ars', [[...connexion, '', null, T_20]])] }]);
   verifier('changement de rôle : indépendant de l’ordre des visites',
     kpi(inverse, 'ars').utilisateurs_reguliers === 1 && kpi(inverse, 'regional').utilisateurs_reguliers === 0);
-  // Chaque mois a sa propre dernière connexion.
+  // Chaque mois a sa propre dernière visite authentifiée.
   const deuxMois = build([{ month: MOIS, visits: [visite(vid, 'regional', [[...connexion, '', null, T_03]])] },
     { month: '2026-11', visits: [visite(vid, 'ars', [[...connexion, '', null, T_20 + 31 * 86400]])] }]);
   verifier('changement de rôle : le rôle d’un mois ne déborde pas sur le suivant',
@@ -119,6 +120,61 @@ const lignes = (r) => r.events.map((e) => `${e.role}|${e.category}|${e.action}|$
   const r = build([{ month: MOIS, visits: [{ dimension1: 'ars', visitorId: '',
     actionDetails: [{ type: 'event', eventCategory: 'session', eventAction: 'connexion' }] }] }]);
   verifier('identifiant illisible : la connexion anonyme est remontée', r.connexionsAnonymes === 1);
+  // Même garde quand l'event de connexion s'est perdu : la visite avec rôle suffit.
+  const r2 = build([{ month: MOIS, visits: [{ dimension1: 'ars', visitorId: '', actionDetails: [{ type: 'action', url: 'https://x/' }] }] }]);
+  verifier('identifiant illisible : la visite authentifiée anonyme est remontée',
+    r2.visitesAuthentifieesAnonymes === 1 && r2.connexionsAnonymes === 0);
+}
+{
+  // Forme réelle de l'API Live : firstActionTimestamp et lastActionTimestamp sont de
+  // vrais epochs, les actions sont à l'heure de Paris déguisée en UTC (+3 600 s l'hiver).
+  // Compte passé de référent régional (connexion reçue le 03/10) à ARS (visite du 20/10
+  // dont l'event de connexion s'est perdu). La plus ancienne est servie en premier :
+  // seul l'horodatage décide.
+  const vid = 'eeee000000000001';
+  const reel = (role, debut, fin, evenements) => ({
+    visitorId: vid, dimension1: role, serverDate: `${MOIS}-03`, firstActionTimestamp: debut, lastActionTimestamp: fin,
+    actionDetails: [{ type: 'action', url: 'https://x/', timestamp: debut + 3600 },
+      ...evenements.map(([eventCategory, eventAction, ts]) => ({ type: 'event', eventCategory, eventAction, eventName: '', timestamp: ts + 3600 })),
+      { type: 'action', url: 'https://x/fin', timestamp: fin + 3600 }],
+  });
+  const T_03 = Date.UTC(2026, 9, 3, 8) / 1000, T_20 = Date.UTC(2026, 9, 20, 8) / 1000;
+  const r = build([{ month: MOIS, visits: [
+    reel('regional', T_03, T_03 + 600, [['session', 'connexion', T_03 + 5]]),
+    reel('ars', T_20, T_20 + 600, []),
+  ] }]);
+  verifier(`rôle via visite authentifiée : 1 ARS, 0 régional, 1 global (obtenu ${kpi(r, 'ars').utilisateurs_reguliers}/${kpi(r, 'regional').utilisateurs_reguliers}/${kpi(r, 'global').utilisateurs_reguliers})`,
+    kpi(r, 'ars').utilisateurs_reguliers === 1 && kpi(r, 'regional').utilisateurs_reguliers === 0 && kpi(r, 'global').utilisateurs_reguliers === 1);
+  // Sens inverse : la connexion la plus récente porte le rôle régional.
+  const r2 = build([{ month: MOIS, visits: [
+    reel('ars', T_03, T_03 + 600, []),
+    reel('regional', T_20, T_20 + 600, [['session', 'connexion', T_20 + 5]]),
+  ] }]);
+  verifier('rôle via visite authentifiée : la connexion récente l’emporte sur la visite ancienne',
+    kpi(r2, 'regional').utilisateurs_reguliers === 1 && kpi(r2, 'ars').utilisateurs_reguliers === 0);
+  // Sans horodatages de visite, la première action horodatée décide.
+  const sansFin = (v) => { const { lastActionTimestamp, firstActionTimestamp, ...reste } = v; return reste; };
+  const r3 = build([{ month: MOIS, visits: [
+    sansFin(reel('regional', T_03, T_03 + 600, [['session', 'connexion', T_03 + 5]])),
+    sansFin(reel('ars', T_20, T_20 + 600, [])),
+  ] }]);
+  verifier('rôle via visite authentifiée : sans horodatages de visite, la première action décide',
+    kpi(r3, 'ars').utilisateurs_reguliers === 1 && kpi(r3, 'regional').utilisateurs_reguliers === 0);
+  // Deux visites qui se chevauchent : la plus récemment ouverte porte le rôle, même
+  // si l'autre se termine après (ARS 10h00-10h50, régional 10h30-10h35).
+  const T = Date.UTC(2026, 9, 20, 8) / 1000;
+  const r4 = build([{ month: MOIS, visits: [
+    reel('regional', T + 1800, T + 2100, [['session', 'connexion', T + 1805]]),
+    reel('ars', T, T + 3000, []),
+  ] }]);
+  verifier('rôle via visite authentifiée : daté par le début de visite',
+    kpi(r4, 'regional').utilisateurs_reguliers === 1 && kpi(r4, 'ars').utilisateurs_reguliers === 0);
+  // Une visite qui ne porte que le cron de la base, même avec un rôle, n'est pas un régulier.
+  const cronSeul = { visitorId: 'eeee000000000002', dimension1: 'central', serverDate: '2026-11-01',
+    actionDetails: [{ type: 'event', eventCategory: 'indicateur', eventAction: 'utilisateurs_actifs', eventName: 'central', eventValue: 3, timestamp: T }] };
+  const r5 = build([{ month: MOIS, visits: [cronSeul] }]);
+  verifier(`rôle via visite authentifiée : la visite du cron seul ne compte pas (obtenu ${kpi(r5, 'global')?.utilisateurs_reguliers ?? 0})`,
+    !(kpi(r5, 'global')?.utilisateurs_reguliers > 0) && r5.visitesAuthentifieesAnonymes === 0);
 }
 
 // --- Aucun identifiant de visiteur ne sort de build() ----------------------------
@@ -131,6 +187,81 @@ const lignes = (r) => r.events.map((e) => `${e.role}|${e.category}|${e.action}|$
     ![...r.events, ...r.base, ...r.kpi].some((l) => 'visitor_id' in l));
   verifier('donnée individuelle : le source de main() ne pousse aucun visitorId',
     !/visitor_?id\s*:/i.test(source.slice(source.indexOf('async function main'))));
+}
+
+// --- Event de connexion perdu ou répété (constats prod du 23/11 au 03/12/2026) -----
+{
+  // Agent passé par /connexion, event perdu par la redirection : régulier quand même.
+  const perdue = { visitorId: 'bbbb000000000001', dimension1: 'ars', serverDate: `${MOIS}-03`, lastActionTimestamp: 1,
+    actionDetails: [{ type: 'action', url: 'https://x/connexion' }, { type: 'action', url: 'https://x/' }] };
+  const r = build([{ month: MOIS, visits: [perdue] }]);
+  verifier('connexion perdue : la visite authentifiée rend l\u2019agent régulier', kpi(r, 'ars').utilisateurs_reguliers === 1);
+  verifier('connexion perdue : aucun event inventé', r.events.length === 0);
+}
+{
+  // 4 fois le même event dans la même seconde (26/11) = 1 connexion ; 2 connexions à 5 min = 2.
+  const T = 1795690039;
+  const r = build([{ month: MOIS, visits: [
+    visite('cccc000000000001', 'ars', [[...connexion, '', null, T], [...connexion, '', null, T], [...connexion, '', null, T], [...connexion, '', null, T]]),
+    visite('cccc000000000002', 'ars', [[...connexion, '', null, T], [...connexion, '', null, T + 300]]),
+  ] }]);
+  const n = r.events.filter((e) => e.category === 'session').reduce((s, e) => s + e.count, 0);
+  verifier(`connexions répétées dans la même seconde : comptées une fois (obtenu ${n}, attendu 3)`, n === 3);
+}
+{
+  // Horodatage d'action à l'heure de Paris déguisée en UTC (+3 600 s l'hiver) :
+  // un passage reçu le 31/10 à 23h30 (Paris) ne doit pas être lu comme le cron du 1er.
+  const vrai = Date.UTC(2026, 9, 31, 22, 30) / 1000;          // 31/10 23h30 à Paris (UTC+1)
+  const affiche = vrai + 3600;                                // ce que renvoie l'API Live
+  const v = { visitorId: 'dddd000000000001', dimension1: null, serverDate: '2026-10-31', firstActionTimestamp: vrai,
+    actionDetails: [['indicateur', 'utilisateurs_actifs', 'ars', 9, affiche], ['indicateur', 'utilisateurs_inactifs', 'ars', 1, affiche]]
+      .map(([eventCategory, eventAction, eventName, eventValue, timestamp]) => ({ type: 'event', eventCategory, eventAction, eventName, eventValue, timestamp })) };
+  const r = build([{ month: MOIS, visits: [v] }]);
+  verifier(`décalage horaire Matomo corrigé : 31/10 23h30 non rangé comme base (${r.base.length} ligne)`, r.base.length === 0);
+  // Et un cron du 01/11 à 00h30 (Paris) reste bien rangé en octobre : une
+  // sur-correction le ferait retomber le 31/10.
+  const vrai0h30 = Date.UTC(2026, 9, 31, 23, 30) / 1000;
+  const c = { ...v, firstActionTimestamp: vrai0h30, actionDetails: v.actionDetails.map((a) => ({ ...a, timestamp: vrai0h30 + 3600 })) };
+  const r2 = build([{ month: '2026-11', visits: [c] }]);
+  verifier(`décalage horaire Matomo corrigé : cron du 01/11 00h30 rangé en octobre (${r2.base[0]?.month})`, r2.base[0]?.month === '2026-10');
+  // Première action sans horodatage, visite ouverte 10 min plus tôt : l'écart mesuré
+  // sur la suivante (1 h 10) n'est pas celui de Paris, celui de Paris est pris.
+  const sansTs = { ...v, firstActionTimestamp: vrai - 600, actionDetails: [{ type: 'action', url: 'https://x/' }, ...v.actionDetails] };
+  const r3 = build([{ month: MOIS, visits: [sansTs] }]);
+  verifier(`décalage horaire Matomo corrigé : première action sans horodatage (${r3.base.length} ligne)`, r3.base.length === 0);
+  // Actions servies dans le désordre (une action 1 h plus tard en tête) : l'écart mesuré
+  // (2 h) n'est pas celui de Paris, sinon le cron tomberait le 31/10.
+  const desordre = { ...c, actionDetails: [{ ...c.actionDetails[0], timestamp: vrai0h30 + 3600 + 3600 }, ...c.actionDetails] };
+  const r6 = build([{ month: '2026-11', visits: [desordre] }]);
+  verifier(`décalage horaire Matomo corrigé : actions dans le désordre (${r6.base[0]?.month})`, r6.base[0]?.month === '2026-10');
+  // Hiver, première action sans horodatage, cron 1 h pile après le début de visite :
+  // l'écart mesuré (2 h) ressemble à l'heure d'été, mais n'est pas celui de Paris ce jour-là.
+  const piege = { ...c, firstActionTimestamp: vrai0h30 - 3600, actionDetails: [{ type: 'action', url: 'https://x/' }, ...c.actionDetails] };
+  const r7 = build([{ month: '2026-11', visits: [piege] }]);
+  verifier(`décalage horaire Matomo corrigé : faux écart d'été refusé l'hiver (${r7.base[0]?.month})`, r7.base[0]?.month === '2026-10');
+  // Été : le repli prend 2 h. Passage le 31/07 à 23h30 (Paris), visite ouverte 10 min plus tôt.
+  const vraiEte = Date.UTC(2026, 6, 31, 21, 30) / 1000;
+  const ete = { ...v, serverDate: '2026-07-31', firstActionTimestamp: vraiEte - 600,
+    actionDetails: [{ type: 'action', url: 'https://x/' }, ...v.actionDetails.map((a) => ({ ...a, timestamp: vraiEte + 7200 }))] };
+  const r8 = build([{ month: '2026-07', visits: [ete] }]);
+  verifier(`décalage horaire Matomo corrigé : repli d'été à 2 h (${r8.base.length} ligne)`, r8.base.length === 0);
+  // Début de visite aberrant : ignoré, le run ne plante pas.
+  let plante = null;
+  try { build([{ month: MOIS, visits: [{ ...v, firstActionTimestamp: '1e30' }] }]); } catch (e) { plante = e.message; }
+  verifier(`décalage horaire Matomo corrigé : début de visite aberrant sans plantage (${plante})`, plante === null);
+  // Visite ouverte le 31/10 à 23h55, cron reçu le 01/11 à 00h10 : le temps écoulé
+  // avant la première action horodatée n'est pas pris pour du décalage.
+  const debut = Date.UTC(2026, 9, 31, 22, 55) / 1000, cron = Date.UTC(2026, 9, 31, 23, 10) / 1000;
+  const tard = { ...v, firstActionTimestamp: debut,
+    actionDetails: [{ type: 'action', url: 'https://x/' }, ...v.actionDetails.map((a) => ({ ...a, timestamp: cron + 3600 }))] };
+  const r4 = build([{ month: '2026-11', visits: [tard] }]);
+  verifier(`décalage horaire Matomo corrigé : temps écoulé non pris pour du décalage (${r4.base[0]?.month})`, r4.base[0]?.month === '2026-10');
+  // Plus de 30 min écoulées avant la première action horodatée : l'écart mesuré
+  // (3 h) est impossible pour Paris, l'écart réel du début de visite est pris.
+  const ouverture = Date.UTC(2026, 9, 31, 21, 0) / 1000;
+  const longue = { ...tard, firstActionTimestamp: ouverture };
+  const r5 = build([{ month: '2026-11', visits: [longue] }]);
+  verifier(`décalage horaire Matomo corrigé : écart impossible remplacé par celui de Paris (${r5.base[0]?.month})`, r5.base[0]?.month === '2026-10');
 }
 
 // --- Base d'agents : cron du 1er, rangé sur le mois qu'il mesure -----------------
