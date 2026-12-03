@@ -262,6 +262,18 @@ const lignes = (r) => r.events.map((e) => `${e.role}|${e.category}|${e.action}|$
   const longue = { ...tard, firstActionTimestamp: ouverture };
   const r5 = build([{ month: '2026-11', visits: [longue] }]);
   verifier(`décalage horaire Matomo corrigé : écart impossible remplacé par celui de Paris (${r5.base[0]?.month})`, r5.base[0]?.month === '2026-10');
+  // Horodatages déjà en vrai epoch (écart 0 avec le début de visite) : lus tels quels.
+  // Cron du 01/11 à 00h30 (Paris) : il reste rangé en octobre ; corrigé d'une heure,
+  // il tomberait le 31/10 et serait écarté.
+  const zero = { ...v, firstActionTimestamp: vrai0h30, actionDetails: v.actionDetails.map((a) => ({ ...a, timestamp: vrai0h30 })) };
+  const r9 = build([{ month: '2026-11', visits: [zero] }]);
+  verifier(`décalage horaire Matomo : écart 0 conservé, cron 00h30 rangé en octobre (${r9.base[0]?.month})`, r9.base[0]?.month === '2026-10');
+  // Début de visite absent : pas de correction, mais la visite est signalée au canari.
+  const { firstActionTimestamp: _f, ...sansDebut } = c;
+  build([{ month: '2026-11', visits: [sansDebut] }]);
+  verifier('début de visite absent : signalé au canari (horodatage=sans_debut)', inconnus().includes('horodatage=sans_debut'));
+  build([{ month: '2026-11', visits: [c] }]);
+  verifier('début de visite présent : pas de signal horodatage', !inconnus().includes('horodatage='));
 }
 
 // --- Base d'agents : cron du 1er, rangé sur le mois qu'il mesure -----------------

@@ -354,7 +354,9 @@ function build(parMois) {
       // ni 0 ni l'écart de Paris au début de visite (première action sans horodatage,
       // temps écoulé depuis le début de visite, actions dans le désordre), l'écart de
       // Paris est pris. Sans début de visite lisible (jamais absent de l'API Live
-      // constatée), les horodatages sont lus tels quels.
+      // constatée), les horodatages sont lus tels quels et la visite est signalée au
+      // canari (`horodatage=sans_debut`) : un changement de schéma se remarque sans
+      // bloquer le run.
       const actions = Array.isArray(v.actionDetails) ? v.actionDetails.filter(Boolean) : [];
       const premiere = actions.find((a) => Number(a.timestamp) > 0);
       const t0 = Number(premiere?.timestamp) || 0;
@@ -363,6 +365,7 @@ function build(parMois) {
       const ecart = t0 > 0 && f0 > 0 ? t0 - f0 : null;
       const attendu = ecart !== null ? decalageParis(f0) : 0;
       const decalage = ecart === null ? 0 : ecart === 0 || ecart === attendu ? ecart : attendu;
+      if (t0 > 0 && f0 === 0) signaler('horodatage=sans_debut');
       const vraiTs = (a) => { const t = Number(a.timestamp); return t > 0 ? t - decalage : 0; };
       // Un même event de connexion reçu plusieurs fois dans la même seconde (rendus
       // répétés du formulaire de connexion HELIOS, vu 4 fois le 26/11) ne compte qu'une fois.

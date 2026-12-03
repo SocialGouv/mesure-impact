@@ -58,6 +58,8 @@ L'API Live date chaque action à l'heure locale du site (Europe/Paris) déguisé
 première action horodatée ; s'il ne vaut ni 0 ni l'écart de Paris au début de visite, celui
 de Paris est pris. La règle suppose un site Matomo réglé sur Europe/Paris : c'est le cas des
 sites 72 et 162 (vérifié le 03/12/2026), et le cron de la base passe à 8h, loin de minuit.
+Une visite aux actions horodatées sans `firstActionTimestamp` lisible garde ses horodatages
+tels quels et est signalée au canari (`horodatage=sans_debut`), sans faire échouer le run.
 
 Le numérateur exige l'identifiant de visiteur Matomo. Il est lu par l'ETL, en mémoire, et
 **seul le nombre** part dans Grist (`KPI.utilisateurs_reguliers`). Aucun identifiant de
