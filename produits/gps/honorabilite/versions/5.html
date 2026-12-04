@@ -200,6 +200,10 @@ const dernier = (f) => f[f.length - 1];
 // ---------- périmètre et calculs : les flux s'additionnent sur la période, les stocks se lisent au dernier mois ----------
 const num = (v) => { const n = Number(v); return v == null || v === '' || !Number.isFinite(n) ? 0 : n; };
 const sum = (rows, k) => rows.reduce((a, r) => a + num(r[k]), 0);
+const vide = (v) => v == null || String(v).trim() === '' || !Number.isFinite(Number(v));
+const sumN = (rows, k) => !rows.length || rows.some((r) => vide(r[k])) ? null : sum(rows, k);   // aucune ligne, colonne absente ou incomplète : « – », jamais un faux 0
+const ventile = (o, kF, kB, kT) => { if (o[kF] == null || o[kB] == null || o[kF] + o[kB] !== o[kT]) { o.ventKO = o.ventKO || (o[kF] != null || o[kB] != null); o[kF] = null; o[kB] = null; } };   // FIJAISV + B2 doit faire le total, sinon pas de ventilation
+const valPartN = (n, base) => n == null ? '–' : valPart(n, base);
 const act = (f, { dispo = S.dispo, origine = S.origine, compte = S.compte, region = S.region, horsSport = false } = {}) => D.Activite.filter((r) => f.includes(r.Mois) && (!dispo || r.Dispositif === dispo) && (!horsSport || r.Dispositif !== HORS_SUIVI_B2) && (!region || r.Region === region) && (!origine || r.Origine === origine) && (!compte || r.Compte === compte));
 const agents = (m) => D.Agents.filter((r) => r.Mois === m && (!S.region || r.Region === S.region));
 const flux = (f) => D.Flux.filter((r) => f.includes(r.Mois) && (!S.dispo || r.Dispositif === S.dispo));
@@ -211,14 +215,14 @@ function mesures(f) {
   const m = dernier(f), a = act(f), aFin = act([m]), g = agents(m), gi = g.filter((r) => INSTRUCTEURS.includes(r.Profil)), fl = flux(f), flFin = flux([m]);
   const t = tech(f), p = pdh(f), h = phd(f), hFin = phd([m]), sport = act(f, { horsSport: true });
   const dem = sum(a, 'Demandes'), auto = sum(a, 'Tranchees_auto'), decMan = sum(a, 'Decisions_manuelles');
-  return {
-    f, m, dem, auto, man: sum(a, 'Revues_manuelles'), manF: sum(a, 'Revues_FIJAISV'), manB: sum(a, 'Revues_B2'), decMan, ctrl: auto + decMan,
+  const o = {
+    f, m, dem, auto, man: sum(a, 'Revues_manuelles'), manF: sumN(a, 'Revues_FIJAISV'), manB: sumN(a, 'Revues_B2'), decMan, ctrl: auto + decMan,
     bloc: sum(a, 'Blocages'), retr: sum(a, 'Retraits'), ecart: sum(a, 'Blocages') + sum(a, 'Retraits'),
     sous5: sum(a, 'Sous_5j'), de5: sum(a, 'De_5_a_10j'), over: sum(a, 'Au_dela_10j'),
     immo: sum(aFin, 'Immobiles'), sansIssue: sum(aFin, 'Sans_issue'), delai: (() => { const av = a.filter((r) => r.Delai_moyen_j != null && r.Delai_moyen_j !== ''), d = sum(av, 'Demandes'); return d ? av.reduce((x, r) => x + num(r.Delai_moyen_j) * num(r.Demandes), 0) / d : null; })(),
     manHS: sum(sport, 'Revues_manuelles'), decManHS: sum(sport, 'Decisions_manuelles'),
     hab: sum(g, 'Habilites'), actifs: sum(g, 'Actifs'), habI: sum(gi, 'Habilites'), actifsI: sum(gi, 'Actifs'),
-    stock: sum(flFin, 'Stock_reprises'), stockF: sum(flFin, 'Stock_FIJAISV'), stockB: sum(flFin, 'Stock_B2'), crees: sum(fl, 'Reprises_creees'), traitees: sum(fl, 'Reprises_traitees'), traiteesF: sum(fl, 'Traitees_FIJAISV'), traiteesB: sum(fl, 'Traitees_B2'),
+    stock: flFin.length ? sum(flFin, 'Stock_reprises') : null, stockF: sumN(flFin, 'Stock_FIJAISV'), stockB: sumN(flFin, 'Stock_B2'), crees: fl.length ? sum(fl, 'Reprises_creees') : null, traitees: fl.length ? sum(fl, 'Reprises_traitees') : null, traiteesF: sumN(fl, 'Traitees_FIJAISV'), traiteesB: sumN(fl, 'Traitees_B2'),
     fij: sum(fl, 'FIJAISV_controles'), fijE: sum(fl, 'FIJAISV_erreurs'), b2: sum(fl, 'B2_controles'), b2E: sum(fl, 'B2_erreurs'),
     aa1: sum(fl, 'AA_1er_retour'), aa2: sum(fl, 'AA_2e_retour'), aa3: sum(fl, 'AA_3e_retour'),
     dispo: t.length ? t.reduce((x, r) => x + num(r.Disponibilite), 0) / t.length : null, inc: sum(t, 'Incidents_majeurs'),
@@ -228,6 +232,8 @@ function mesures(f) {
     xls: sum(h, 'Fichiers_excel'), xlsE: sum(h, 'Fichiers_excel_erreur'),
     g, fl,
   };
+  ventile(o, 'manF', 'manB', 'man'); ventile(o, 'stockF', 'stockB', 'stock'); ventile(o, 'traiteesF', 'traiteesB', 'traitees');
+  return o;
 }
 // AIA côté PDH par type de compte, quels que soient les filtres origine et compte
 const aiaCompte = (f, c) => { const a = act(f, { origine: 'PDH', compte: c }); const d = sum(a, 'Demandes'); return { man: sum(a, 'Revues_manuelles'), dem: d }; };
@@ -259,13 +265,14 @@ function lines(series, { fmt = int, pctAxis = false, part = 0.5, lab = moisCourt
     if (li >= 0) dot = `<circle cx="${x(li)}" cy="${y(pts[li].v)}" r="3.5" fill="${series[0].couleur}"/><text x="${x(li) - 6}" y="${y(pts[li].v) - 8}" text-anchor="end" font-size="11" font-weight="700" fill="${series[0].couleur}">${fmt(pts[li].v)}</text>`;
   }
   const labels = series[0].points.map((p, i) => ((n - 1 - i) % every === 0) ? `<text x="${x(i)}" y="${H - 8}" text-anchor="${i === n - 1 && n > 1 ? 'end' : 'middle'}" font-size="10" fill="#8a8a9a">${lab(p.x)}</text>` : '').join('');
-  const legend = series.length > 1 ? `<div class="legend">${series.map((s) => `<span><i style="background:${s.couleur}"></i>${esc(s.nom)}</span>`).join('')}</div>` : '';
+  const vues = series.filter((s) => s.points.some((p) => p.v != null));
+  const legend = series.length > 1 ? `<div class="legend">${vues.map((s) => `<span><i style="background:${s.couleur}"></i>${esc(s.nom)}</span>`).join('')}</div>` : '';
   return `<svg viewBox="0 0 ${W} ${H}" style="width:100%;height:auto;display:block" role="img" aria-label="Évolution">${g}${paths}${dot}${labels}</svg>${legend}`;
 }
 const line1 = (pts, opt) => lines([{ nom: '', couleur: '#000091', points: pts }], opt);
 const parMois = (fn) => fenetreCourbes().map((m) => ({ x: m, v: fn(mesures([m])) }));
 const bars = (items, fmtV) => { const mx = Math.max(...items.map((i) => i.x), 0) || 1; return `<div class="rows">${items.map((i) => `<div class="row"><span class="n" title="${esc(i.n)}">${esc(i.n)}</span><span class="t"><span class="f ${i.cls || ''}" style="width:${(100 * i.x / mx).toFixed(1)}%"></span></span><span class="v">${fmtV(i)}</span></div>`).join('')}</div>`; };
-const fijOk = (r) => !!r && [r.FIJAISV_envoyes, r.FIJAISV_recues].every((v) => v != null && v !== '' && Number.isFinite(Number(v)));   // ligne FIJAISV exploitable
+const fijOk = (r) => !!r && [r.FIJAISV_envoyes, r.FIJAISV_recues].every((v) => !vide(v));   // ligne FIJAISV exploitable
 const b2Hier = () => D.B2_jour.length ? dernier(D.B2_jour) : null;
 
 // ---------- écrans ----------
@@ -313,7 +320,7 @@ function utilisable(M) {
       <h3>Heures d’indisponibilité par mois</h3>
       ${line1(parMois((x) => x.dispo == null ? null : (1 - x.dispo) * 730), { fmt: heures })}</div>
     <div class="box"><h3>${tip('Échanges du jour avec la Justice', 'Fichiers B2 reçus face aux fichiers attendus, et réponses FIJAISV reçues face aux appels envoyés, chaque jour ouvré.')} ${src('base PHR, imports B2 et journaux FIJAISV')}</h3>
-      <div class="kv"><div><div class="big">${hier ? `${int(num(hier.Recus))} sur ${int(num(hier.Attendus))}` : '–'}</div><div class="hint">${hier ? 'fichiers B2 reçus le ' + jourCourt(hier.Jour) : 'pas encore de fichier B2 collecté'}</div></div><div><div class="big">${fijOk(hier) ? `${int(num(hier.FIJAISV_recues))} sur ${int(num(hier.FIJAISV_envoyes))}` : '–'}</div><div class="hint">${fijOk(hier) ? 'réponses FIJAISV reçues le ' + jourCourt(hier.Jour) : 'réponses FIJAISV pas encore collectées'}</div></div><div><div class="big">${valPart(complets, D.B2_jour.length)}</div><div class="hint">jours complets en B2 sur les ${D.B2_jour.length} derniers jours ouvrés</div></div><div><div class="big">${fij.length ? valPart(fij.filter((r) => num(r.FIJAISV_recues) >= num(r.FIJAISV_envoyes)).length, fij.length) : '–'}</div><div class="hint">jours complets en FIJAISV${fij.length && fij.length < D.B2_jour.length ? ` sur ${fij.length} jours collectés` : ''}</div></div></div>
+      <div class="kv"><div><div class="big">${hier ? `${int(num(hier.Recus))} sur ${int(num(hier.Attendus))}` : '–'}</div><div class="hint">${hier ? 'fichiers B2 reçus le ' + jourCourt(hier.Jour) : 'pas encore de fichier B2 collecté'}</div></div><div><div class="big">${fijOk(hier) ? `${int(num(hier.FIJAISV_recues))} sur ${int(num(hier.FIJAISV_envoyes))}` : '–'}</div><div class="hint">${fijOk(hier) ? 'réponses FIJAISV reçues le ' + jourCourt(hier.Jour) : 'réponses FIJAISV pas encore collectées'}</div></div><div><div class="big">${valPart(complets, D.B2_jour.length)}</div><div class="hint">jours complets en B2 sur les ${D.B2_jour.length} derniers jours ouvrés</div></div><div><div class="big">${fij.length ? valPart(fij.filter((r) => num(r.FIJAISV_envoyes) > 0 && num(r.FIJAISV_recues) >= num(r.FIJAISV_envoyes)).length, fij.length) : '–'}</div><div class="hint">jours complets en FIJAISV${fij.length && fij.length < D.B2_jour.length ? ` sur ${fij.length} jours collectés` : ''}</div></div></div>
       ${bars(derniers.map((r) => ({ n: jourCourt(r.Jour), x: num(r.Recus), cls: num(r.Recus) < num(r.Attendus) ? 'err' : '' })), (i) => { const r = derniers.find((d) => jourCourt(d.Jour) === i.n); return `${int(num(r.Recus))} sur ${int(num(r.Attendus))}`; })}
       <p class="note">${int(recus)} fichiers B2 reçus sur ${int(attendus)} attendus${fij.length ? ` ; ${int(sum(fij, 'FIJAISV_recues'))} réponses FIJAISV reçues sur ${int(sum(fij, 'FIJAISV_envoyes'))} appels` : ''}. La collecte tourne la nuit : le dernier jour affiché est la veille.</p></div>
   </div>
@@ -389,21 +396,21 @@ function utile(M, P) {
   </div>
   <div class="grid2" style="margin-top:14px">
     <div class="box"><h3>${tip('À vérifier', DEF.VERIF)} <small style="font-weight:400;color:var(--mut)">: fonctionnement métier normal</small></h3>
-      <div class="kv"><div><div class="big">${valPart(M.manF, M.dem)}</div><div class="hint">${tip('après FIJAISV', 'Demandes renvoyées vers un agent par le contrôle FIJAISV.')}</div></div><div><div class="big">${valPart(M.manB, M.dem)}</div><div class="hint">${tip('après B2', 'Demandes renvoyées vers un agent par le contrôle B2.')}</div></div><div><div class="big">${valPart(M.man, M.dem)}</div><div class="hint">au total, des demandes passent par un agent</div></div></div>
+      <div class="kv"><div><div class="big">${valPartN(M.manF, M.dem)}</div><div class="hint">${tip('après FIJAISV', 'Demandes renvoyées vers un agent par le contrôle FIJAISV.')}</div></div><div><div class="big">${valPartN(M.manB, M.dem)}</div><div class="hint">${tip('après B2', 'Demandes renvoyées vers un agent par le contrôle B2.')}</div></div><div><div class="big">${valPart(M.man, M.dem)}</div><div class="hint">au total, des demandes passent par un agent</div></div></div>
       <div class="kv"><div><div class="big">${sport ? '–' : valPart(M.decManHS, M.manHS)}</div><div class="hint">${tip('menées jusqu’à la décision dans le SI', 'Demandes à vérifier qui ont reçu leur décision dans SI Honorabilité. Le Sport est exclu : ses B2 à vérifier sont traités dans EME.')}${S.dispo ? '' : ', hors Sport'}</div></div></div>
       ${sport ? '<p class="note">Sport : les B2 « À vérifier » sont traités dans EME et ne sont pas suivis jusqu’à la décision dans SI Honorabilité.</p>' : line1(parMois((x) => x.manHS ? x.decManHS / x.manHS : null), { fmt: pct, pctAxis: true })}
       ${sport || S.dispo ? '' : '<p class="note">Hors Sport : les B2 « À vérifier » du Sport sont traités dans EME, hors du SI.</p>'}</div>
     <div class="box"><h3>${tip('Erreurs techniques à relancer', DEF.ERR)} <small style="font-weight:400;color:var(--mut)">: page « Gestion des erreurs »</small></h3>
       <div class="kv"><div><div class="big">${int(M.stockF)}</div><div class="hint">FIJAISV, en attente fin ${moisLong(M.m)}</div></div><div><div class="big">${int(M.stockB)}</div><div class="hint">B2, en attente fin ${moisLong(M.m)}</div></div><div><div class="big">${int(M.stock)}</div><div class="hint">au total</div></div></div>
-      <p class="note">${P ? trendN(M.stock, P.stock) + ' sur le total. ' : ''}${int(M.traitees)} relances manuelles sur la période : ${int(M.traiteesF)} FIJAISV, ${int(M.traiteesB)} B2.</p>
-      ${lines([{ nom: 'FIJAISV', couleur: '#000091', points: parMois((x) => x.stockF) }, { nom: 'B2', couleur: '#6a6af4', points: parMois((x) => x.stockB) }], {})}</div>
+      <p class="note">${P ? trendN(M.stock, P.stock) + ' sur le total. ' : ''}${M.traitees == null ? 'Relances manuelles : pas de donnée sur la période' : `${int(M.traitees)} relances manuelles sur la période`}${M.traiteesF == null || M.traiteesB == null ? '' : ` : ${int(M.traiteesF)} FIJAISV, ${int(M.traiteesB)} B2`}.${M.ventKO ? ' Ventilation FIJAISV / B2 incomplète sur la période.' : ''}</p>
+      ${lines([{ nom: 'FIJAISV', couleur: '#000091', points: parMois((x) => x.stockF) }, { nom: 'B2', couleur: '#6a6af4', points: parMois((x) => x.stockB) }, { nom: 'Total', couleur: '#929292', points: parMois((x) => x.stock) }], {})}</div>
   </div>
   <h2>${tip('AIA', DEF.AIA)} <small>: ${plage(M.f)}</small></h2>
   <div class="grid2">
     <div class="box"><h3>${tip('AIA selon le compte du demandeur', 'Demandes déposées par la personne sur le portail PDH. Ne suit pas les filtres origine et compte.')}</h3>
       <div class="kv"><div><div class="big">${valPart(fc.man, fc.dem)}</div><div class="hint">${tip('avec FranceConnect', 'Identité certifiée par FranceConnect.')}</div></div><div><div class="big">${valPart(mc.man, mc.dem)}</div><div class="hint">${tip('avec un compte manuel', 'Compte créé à la main par la personne, identité saisie.')}</div></div></div>
       ${lines([{ nom: 'FranceConnect', couleur: '#000091', points: fenetreCourbes().map((m) => { const r = aiaCompte([m], 'FranceConnect'); return { x: m, v: r.dem ? r.man / r.dem : null }; }) }, { nom: 'Compte manuel', couleur: '#6a6af4', points: fenetreCourbes().map((m) => { const r = aiaCompte([m], 'Manuel'); return { x: m, v: r.dem ? r.man / r.dem : null }; }) }], { fmt: pct, pctAxis: true })}
-      <p class="note">Toutes origines confondues : ${valPart(M.man, M.dem)} des demandes en AIA.</p></div>
+      <p class="note">Toutes origines confondues : ${(() => { const aT = act(M.f, { origine: '', compte: '' }); return valPart(sum(aT, 'Revues_manuelles'), sum(aT, 'Demandes')); })()} des demandes en AIA.</p></div>
     <div class="box"><h3>AIA par nombre de retours${nonApp}</h3>
       ${bars([{ n: '1er retour', x: M.aa1 }, { n: '2e retour', x: M.aa2 }, { n: '3e retour', x: M.aa3, cls: 'err' }], (i) => valPart(i.x, M.aa1))}
       <h3>${tip('Taux d’AIA par dispositif', 'Part des demandes que les contrôles automatiques renvoient vers un agent.')}</h3>
