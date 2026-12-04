@@ -265,6 +265,7 @@ function lines(series, { fmt = int, pctAxis = false, part = 0.5, lab = moisCourt
 const line1 = (pts, opt) => lines([{ nom: '', couleur: '#000091', points: pts }], opt);
 const parMois = (fn) => fenetreCourbes().map((m) => ({ x: m, v: fn(mesures([m])) }));
 const bars = (items, fmtV) => { const mx = Math.max(...items.map((i) => i.x), 0) || 1; return `<div class="rows">${items.map((i) => `<div class="row"><span class="n" title="${esc(i.n)}">${esc(i.n)}</span><span class="t"><span class="f ${i.cls || ''}" style="width:${(100 * i.x / mx).toFixed(1)}%"></span></span><span class="v">${fmtV(i)}</span></div>`).join('')}</div>`; };
+const fijOk = (r) => !!r && [r.FIJAISV_envoyes, r.FIJAISV_recues].every((v) => v != null && v !== '' && Number.isFinite(Number(v)));   // ligne FIJAISV exploitable
 const b2Hier = () => D.B2_jour.length ? dernier(D.B2_jour) : null;
 
 // ---------- écrans ----------
@@ -290,7 +291,7 @@ function synthese(M, P) {
       <h3>${tip('Mode de décision', 'Répartition des contrôles réalisés : tranchés par les contrôles automatiques, ou après vérification par un agent.')}</h3>
       ${bars([{ n: 'Sans intervention d’un agent', x: M.auto, cls: 'alt' }, { n: 'Après vérification par un agent', x: M.decMan, cls: 'alt' }], (i) => valPart(i.x, M.ctrl))}
       <h3>Fonctionnement du jour ${etude}</h3>
-      <div class="kv"><div><div class="big">${h ? `${int(num(h.Recus))} sur ${int(num(h.Attendus))}` : '–'}</div><div class="hint">${tip('fichiers B2 reçus', 'Fichiers du bulletin n° 2 reçus de la Justice le dernier jour ouvré collecté, face aux fichiers attendus. La collecte tourne la nuit : le tableau montre la veille.')} ${h ? 'le ' + jourCourt(h.Jour) : ': pas encore collectés'}</div></div><div><div class="big">${h && h.FIJAISV_envoyes != null ? `${int(num(h.FIJAISV_recues))} sur ${int(num(h.FIJAISV_envoyes))}` : '–'}</div><div class="hint">${tip('réponses FIJAISV reçues', 'Réponses de la Justice reçues le dernier jour ouvré collecté, face aux appels FIJAISV envoyés.')} ${h ? 'le ' + jourCourt(h.Jour) : ''}</div></div><div><div class="big">${int(M.inc)}</div><div class="hint">${tip('incidents majeurs', DEF.INC)} sur la période</div></div></div></div>
+      <div class="kv"><div><div class="big">${h ? `${int(num(h.Recus))} sur ${int(num(h.Attendus))}` : '–'}</div><div class="hint">${tip('fichiers B2 reçus', 'Fichiers du bulletin n° 2 reçus de la Justice le dernier jour ouvré collecté, face aux fichiers attendus. La collecte tourne la nuit : le tableau montre la veille.')} ${h ? 'le ' + jourCourt(h.Jour) : ': pas encore collectés'}</div></div><div><div class="big">${fijOk(h) ? `${int(num(h.FIJAISV_recues))} sur ${int(num(h.FIJAISV_envoyes))}` : '–'}</div><div class="hint">${tip('réponses FIJAISV reçues', 'Réponses de la Justice reçues le dernier jour ouvré collecté, face aux appels FIJAISV envoyés.')} ${fijOk(h) ? 'le ' + jourCourt(h.Jour) : ': pas encore collectées'}</div></div><div><div class="big">${int(M.inc)}</div><div class="hint">${tip('incidents majeurs', DEF.INC)} sur la période</div></div></div></div>
     <div class="box"><h3>Demandes par semaine${S.dispo ? '' : ' et par dispositif'}${S.region || S.compte ? na('région et compte non appliqués') : ''}</h3>
       ${lines(hebdo, { lab: semCourt })}</div>
   </div>`;
@@ -301,6 +302,7 @@ function utilisable(M) {
   const nonPDH = S.origine === 'PDH' ? na('non applicable aux demandes PDH') : '';
   const glob = S.dispo || S.region || S.origine || S.compte ? na('filtres non appliqués : indicateur du SI entier') : '';
   const derniers = D.B2_jour.slice(-10).reverse();
+  const fij = D.B2_jour.filter(fijOk);
   const recus = sum(D.B2_jour, 'Recus'), attendus = sum(D.B2_jour, 'Attendus'), complets = D.B2_jour.filter((r) => num(r.Recus) >= num(r.Attendus)).length, hier = b2Hier();
   return `
   ${intro('<b>Parcours et fonctionnement du SI</b> : la disponibilité du produit, les échanges avec la Justice et les dépôts. Les délais dépendent aussi de facteurs extérieurs au SI, notamment la Justice : ils se lisent ici en vue générale.')}
@@ -311,9 +313,9 @@ function utilisable(M) {
       <h3>Heures d’indisponibilité par mois</h3>
       ${line1(parMois((x) => x.dispo == null ? null : (1 - x.dispo) * 730), { fmt: heures })}</div>
     <div class="box"><h3>${tip('Échanges du jour avec la Justice', 'Fichiers B2 reçus face aux fichiers attendus, et réponses FIJAISV reçues face aux appels envoyés, chaque jour ouvré.')} ${src('base PHR, imports B2 et journaux FIJAISV')}</h3>
-      <div class="kv"><div><div class="big">${hier ? `${int(num(hier.Recus))} sur ${int(num(hier.Attendus))}` : '–'}</div><div class="hint">${hier ? 'fichiers B2 reçus le ' + jourCourt(hier.Jour) : 'pas encore de fichier B2 collecté'}</div></div><div><div class="big">${hier && hier.FIJAISV_envoyes != null ? `${int(num(hier.FIJAISV_recues))} sur ${int(num(hier.FIJAISV_envoyes))}` : '–'}</div><div class="hint">${hier ? 'réponses FIJAISV reçues le ' + jourCourt(hier.Jour) : 'pas encore d’appel FIJAISV collecté'}</div></div><div><div class="big">${valPart(complets, D.B2_jour.length)}</div><div class="hint">jours complets en B2 sur les ${D.B2_jour.length} derniers jours ouvrés</div></div><div><div class="big">${valPart(D.B2_jour.filter((r) => r.FIJAISV_envoyes != null && num(r.FIJAISV_recues) >= num(r.FIJAISV_envoyes)).length, D.B2_jour.length)}</div><div class="hint">jours complets en FIJAISV</div></div></div>
+      <div class="kv"><div><div class="big">${hier ? `${int(num(hier.Recus))} sur ${int(num(hier.Attendus))}` : '–'}</div><div class="hint">${hier ? 'fichiers B2 reçus le ' + jourCourt(hier.Jour) : 'pas encore de fichier B2 collecté'}</div></div><div><div class="big">${fijOk(hier) ? `${int(num(hier.FIJAISV_recues))} sur ${int(num(hier.FIJAISV_envoyes))}` : '–'}</div><div class="hint">${fijOk(hier) ? 'réponses FIJAISV reçues le ' + jourCourt(hier.Jour) : 'réponses FIJAISV pas encore collectées'}</div></div><div><div class="big">${valPart(complets, D.B2_jour.length)}</div><div class="hint">jours complets en B2 sur les ${D.B2_jour.length} derniers jours ouvrés</div></div><div><div class="big">${fij.length ? valPart(fij.filter((r) => num(r.FIJAISV_recues) >= num(r.FIJAISV_envoyes)).length, fij.length) : '–'}</div><div class="hint">jours complets en FIJAISV${fij.length && fij.length < D.B2_jour.length ? ` sur ${fij.length} jours collectés` : ''}</div></div></div>
       ${bars(derniers.map((r) => ({ n: jourCourt(r.Jour), x: num(r.Recus), cls: num(r.Recus) < num(r.Attendus) ? 'err' : '' })), (i) => { const r = derniers.find((d) => jourCourt(d.Jour) === i.n); return `${int(num(r.Recus))} sur ${int(num(r.Attendus))}`; })}
-      <p class="note">${int(recus)} fichiers B2 reçus sur ${int(attendus)} attendus ; ${int(sum(D.B2_jour, 'FIJAISV_recues'))} réponses FIJAISV reçues sur ${int(sum(D.B2_jour, 'FIJAISV_envoyes'))} appels. La collecte tourne la nuit : le dernier jour affiché est la veille.</p></div>
+      <p class="note">${int(recus)} fichiers B2 reçus sur ${int(attendus)} attendus${fij.length ? ` ; ${int(sum(fij, 'FIJAISV_recues'))} réponses FIJAISV reçues sur ${int(sum(fij, 'FIJAISV_envoyes'))} appels` : ''}. La collecte tourne la nuit : le dernier jour affiché est la veille.</p></div>
   </div>
   <h2>Échanges et dépôts <small>: ${plage(M.f)}</small></h2>
   <div class="grid2">
