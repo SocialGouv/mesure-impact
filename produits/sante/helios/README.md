@@ -23,9 +23,9 @@ prod    : Matomo (site 72)  ──> etl.mjs ──> doc Grist « Prod - Hélios 
 
 ## Le RC1, et pourquoi l'ETL compte lui-même les visiteurs
 
-RC1 = visiteurs distincts ayant ouvert une session dans le mois (event `session/connexion`)
-÷ agents **actifs** (`KPI.agents_actifs`, tels que comptés par le cron HELIOS ; règle
-validée par le métier le 29/10/2026). `KPI.base_agents` (actifs + inactifs) reste publié pour
+RC1 = visiteurs distincts ayant ouvert une session dans le mois ÷ agents **actifs**
+(`KPI.agents_actifs`, tels que comptés par le cron HELIOS ; règle validée par le métier le
+29/10/2026). `KPI.base_agents` (actifs + inactifs) reste publié pour
 l'affichage. La base arrive par des events dédiés
 `indicateur/utilisateurs_actifs|inactifs`, rôle dans le nom, effectif dans la valeur. Le
 cron applicatif qui les envoie tourne le 1er du mois et compte le mois écoulé : un passage
@@ -39,6 +39,27 @@ n'est pas publié, et la base globale n'est calculée que si les trois rôles on
 instantané : sinon le RC1 global vaut « non calculable » plutôt qu'un taux gonflé. Plus de
 réguliers que d'agents actifs donne aussi un taux vide (doublons de visiteurs ou base incohérente),
 signalé au canari (`rc1=reguliers_sup_actifs/<scope>`).
+
+Une session ouverte se lit de deux façons : l'event `session/connexion`, ou toute visite qui
+porte un rôle (dimension 1), sauf une visite qui ne contient que le cron de la base. HELIOS
+ne charge Matomo et ne pose le rôle que pour un agent authentifié, et une session dure 1 h au
+plus : une visite avec rôle prouve donc une session ouverte dans le mois. Ce second chemin
+compte depuis le 03/12/2026, parce que l'event se perd le plus souvent : le formulaire de
+connexion l'envoie puis recharge la page aussitôt, avant que Matomo ait pu l'expédier (41
+visites sur 52 passées par `/connexion` sans l'event, du 23/11 au 03/12). Le compteur
+« Connexions » reste fondé sur l'event : il est sous-estimé tant que HELIOS n'a pas corrigé
+l'envoi. Un même event de connexion reçu plusieurs fois dans la même seconde d'une visite ne
+compte qu'une fois. Une visite avec rôle sans identifiant de visiteur (hors cron de la base
+seul) fait échouer le run, comme une connexion anonyme.
+
+L'API Live date chaque action à l'heure locale du site (Europe/Paris) déguisée en epoch UTC
+(+1 h l'hiver, +2 h l'été). L'ETL ramène chaque action au vrai epoch à partir de
+`firstActionTimestamp` avant de lire le jour du cron de la base. L'écart est lu sur la
+première action horodatée ; s'il ne vaut ni 0 ni l'écart de Paris au début de visite, celui
+de Paris est pris. La règle suppose un site Matomo réglé sur Europe/Paris : c'est le cas des
+sites 72 et 162 (vérifié le 03/12/2026), et le cron de la base passe à 8h, loin de minuit.
+Une visite aux actions horodatées sans `firstActionTimestamp` lisible garde ses horodatages
+tels quels et est signalée au canari (`horodatage=sans_debut`), sans faire échouer le run.
 
 Le numérateur exige l'identifiant de visiteur Matomo. Il est lu par l'ETL, en mémoire, et
 **seul le nombre** part dans Grist (`KPI.utilisateurs_reguliers`). Aucun identifiant de
@@ -76,9 +97,9 @@ visiteur n'est écrit sur la fabrique. Conséquences :
 Rôles : `ars`, `regional`, `central` (dimension de visite `dimension1`), plus le scope
 `global` dans KPI, qui compte aussi les visiteurs sans rôle. La base compte le rôle actuel du
 compte au cron du 1er, Matomo le rôle de chaque visite : pour les réguliers par rôle, chaque
-visiteur est rangé dans le rôle de sa dernière connexion du mois qui en porte un, et dans
-celui-là seulement. Un compte passé de référent régional à ARS en cours de mois compte donc
-un régulier ARS s'il s'est reconnecté après le changement. Les compteurs d'events (dont
+visiteur est rangé dans le rôle de sa dernière visite authentifiée du mois (datée par son
+début), et dans celui-là seulement. Un compte passé de référent régional à ARS en cours de mois
+compte donc un régulier ARS s'il est revenu après le changement. Les compteurs d'events (dont
 `connexions`) gardent le rôle de la visite.
 
 ## Lancer la collecte en local (dev)

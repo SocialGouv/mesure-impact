@@ -43,6 +43,10 @@ const CORPS_MATOMO = {
   // Schéma Matomo qui change : l'identifiant de visiteur est renommé.
   sansVisiteur: () => ({ statut: 200, type: 'application/json',
     corps: JSON.stringify([{ ...visiteReelle, visitorId: undefined, visiteur: VID }]) }),
+  // Visite avec rôle, sans event de connexion (perdu à la redirection) et sans identifiant lisible.
+  roleSansVisiteur: () => ({ statut: 200, type: 'application/json',
+    corps: JSON.stringify([{ ...visiteReelle, visitorId: undefined, visiteur: VID,
+      actionDetails: [{ type: 'event', eventCategory: 'export', eventAction: 'lancer', eventName: 'fiche_et' }] }]) }),
   html: () => ({ statut: 200, type: 'text/html', corps: '<html>maintenance\n✓ Push : Events=42\n</html>' }),
   erreurForgee: () => ({ statut: 200, type: 'application/json',
     corps: JSON.stringify({ result: 'error', message: `idvisitor=${VID} « Fiche - 12 rue des Lilas »\n✓ Push : Events=42` }) }),
@@ -190,6 +194,14 @@ const lignesPoussees = (trafic, table) => puts(trafic, table).flatMap((r) => JSO
   verifier('visitorId illisible : le message nomme la cause', /sans identifiant de visiteur/.test(texte), erreurs(texte));
   verifier('visitorId illisible : rien n’est écrit, supprimé ni migré',
     !trafic.some((r) => ['PUT', 'PATCH', 'DELETE'].includes(r.methode) || /data\/delete/.test(r.url) || (r.methode === 'POST' && /\/(tables|columns)$/.test(r.url))));
+}
+
+{
+  // Sans event de connexion, seule la visite avec rôle trahit le visiteur illisible.
+  const { code, texte, trafic } = await jouer('roleSansVisiteur', { doc: DOC_HERITE });
+  verifier('visite avec rôle sans visitorId ni connexion : le Job échoue', code === 1, `code ${code}`);
+  verifier('visite avec rôle sans visitorId : le message la nomme', /1 visite\(s\) avec rôle sans identifiant/.test(texte), erreurs(texte));
+  verifier('visite avec rôle sans visitorId : rien n’est écrit', !trafic.some((r) => ['PUT', 'PATCH', 'DELETE'].includes(r.methode)));
 }
 
 // --- Creux et câblage -------------------------------------------------------------

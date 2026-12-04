@@ -283,6 +283,13 @@ const JOUR_PARIS = new Intl.DateTimeFormat('en-CA', { timeZone: 'Europe/Paris', 
 // Un mois illisible n'est jamais « impossible » : c'est une saisie à corriger à la main.
 const MOIS_COURANT = JOUR_PARIS.format(new Date()).slice(0, 7);
 const baseImpossible = (l) => { const m = String(l.fields.month ?? ''); return MOIS_RE.test(m) && m >= MOIS_COURANT; };
+// Écart entre l'heure de Paris et UTC à l'instant `ts` (secondes) : 3 600 l'hiver, 7 200 l'été.
+const HEURE_PARIS = new Intl.DateTimeFormat('en-US', { timeZone: 'Europe/Paris', hourCycle: 'h23',
+  year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', second: '2-digit' });
+function decalageParis(ts) {
+  const p = Object.fromEntries(HEURE_PARIS.formatToParts(new Date(ts * 1000)).map((x) => [x.type, Number(x.value)]));
+  return Math.round((Date.UTC(p.year, p.month - 1, p.day, p.hour, p.minute, p.second) / 1000 - ts) / 3600) * 3600;
+}
 function moisMesure(ts) {
   if (!Number.isFinite(ts) || ts <= 0) return null;
   const [annee, mois, jour] = JOUR_PARIS.format(new Date(ts * 1000)).split('-').map(Number);
@@ -328,7 +335,7 @@ function build(parMois) {
   const base = new Map();        // month|role -> { actifs, inactifs, ts }
   const reguliers = new Map();   // month|scope -> Set(visiteurs)
   const derniereConnexion = new Map(); // month|visiteur -> { ts, role }, en mémoire seulement
-  let visites = 0, roleRemplis = 0, connexions = 0, connexionsAnonymes = 0;
+  let visites = 0, roleRemplis = 0, connexions = 0, connexionsAnonymes = 0, visitesAuthentifieesAnonymes = 0;
   const moisRelus = new Set();
 
   for (const { month, visits } of parMois) {
@@ -338,7 +345,57 @@ function build(parMois) {
       const role = roleDe(v.dimension1);
       if (role) roleRemplis += 1;
       const vid = visiteurDe(v);
-      for (const a of v.actionDetails || []) {
+      // L'API Live date chaque action à l'heure LOCALE du site (Europe/Paris) déguisée
+      // en epoch UTC : +3 600 s l'hiver, +7 200 s l'été, par rapport à
+      // `firstActionTimestamp`, qui est un vrai epoch. Constaté sur le site 72 le
+      // 03/12/2026. Sans correction, un passage reçu à 23h30 le dernier jour du mois
+      // serait lu le 1er et rangé comme cron de la base.
+      // Le décalage est lu sur la première action horodatée. S'il ne vaut
+      // ni 0 ni l'écart de Paris au début de visite (première action sans horodatage,
+      // temps écoulé depuis le début de visite, actions dans le désordre), l'écart de
+      // Paris est pris. Sans début de visite lisible (jamais absent de l'API Live
+      // constatée), les horodatages sont lus tels quels et la visite est signalée au
+      // canari (`horodatage=sans_debut`) : un changement de schéma se remarque sans
+      // bloquer le run.
+      const actions = Array.isArray(v.actionDetails) ? v.actionDetails.filter(Boolean) : [];
+      const premiere = actions.find((a) => Number(a.timestamp) > 0);
+      const t0 = Number(premiere?.timestamp) || 0;
+      const fBrut = Number(v.firstActionTimestamp);
+      const f0 = Number.isFinite(fBrut) && fBrut > 0 && fBrut < 1e11 ? fBrut : 0; // epoch lisible, sinon ignoré
+      const ecart = t0 > 0 && f0 > 0 ? t0 - f0 : null;
+      const attendu = ecart !== null ? decalageParis(f0) : 0;
+      const decalage = ecart === null ? 0 : ecart === 0 || ecart === attendu ? ecart : attendu;
+      if (t0 > 0 && f0 === 0) signaler('horodatage=sans_debut');
+      const vraiTs = (a) => { const t = Number(a.timestamp); return t > 0 ? t - decalage : 0; };
+      // Un même event de connexion reçu plusieurs fois dans la même seconde (rendus
+      // répétés du formulaire de connexion HELIOS, vu 4 fois le 26/11) ne compte qu'une fois.
+      const connexionsVues = new Set();
+      // Agent authentifié : HELIOS ne charge Matomo et ne pose le rôle (dimension 1)
+      // que pour une session ouverte, et une session dure 1 h au plus. Une visite qui
+      // porte un rôle prouve donc une session ouverte dans le mois, même si l'event
+      // `session/connexion` s'est perdu (redirection juste après l'envoi : 41 visites
+      // sur 52 passées par /connexion n'avaient pas l'event, du 23/11 au 03/12).
+      //
+      // La base compte le rôle ACTUEL du compte au cron du 1er, Matomo le rôle de
+      // chaque visite : un compte qui change de rôle en cours de mois serait régulier
+      // dans deux rôles. Il est rangé dans le rôle de sa dernière visite authentifiée
+      // du mois, datée par son début (le rôle est posé à l'ouverture de session) ; à
+      // défaut, la première action horodatée, puis la fin de visite. À horodatage égal, la première vue gagne : l'API Live sert
+      // les visites les plus récentes en premier.
+      // Une visite qui ne porte que le cron de la base n'est pas un agent au travail.
+      const queBase = actions.length > 0 && actions.every((a) => a.type === 'event' && normaliser(a.eventCategory) === BASE_CAT);
+      const authentifiee = role && !queBase;
+      if (authentifiee && !vid) visitesAuthentifieesAnonymes += 1;
+      if (authentifiee && vid) {
+        const gk = `${month}|global`;
+        if (!reguliers.has(gk)) reguliers.set(gk, new Set());
+        reguliers.get(gk).add(vid);
+        const dk = `${month}|${vid}`;
+        const ts = f0 || (premiere ? vraiTs(premiere) : 0) || Number(v.lastActionTimestamp) || 0;
+        const cur = derniereConnexion.get(dk);
+        if (!cur || ts > cur.ts) derniereConnexion.set(dk, { ts, role });
+      }
+      for (const a of actions) {
         if (a.type !== 'event') continue;
         const catBrute = normaliser(a.eventCategory);
         if (CATEGORIES_IGNOREES.has(catBrute)) continue;
@@ -348,7 +405,7 @@ function build(parMois) {
           const brole = roleDe(a.eventName);
           const valeur = entier(a.eventValue);
           if (!champ || !brole || valeur === null) { signaler(champ ? `base=${champ}` : 'base=?', brole || '?'); continue; }
-          const ts = Number(a.timestamp) || 0;
+          const ts = vraiTs(a);
           const mesure = moisMesure(ts);
           if (!mesure) { signaler('base=hors_1er', brole); continue; }
           const k = `${mesure}|${brole}`;
@@ -360,6 +417,11 @@ function build(parMois) {
         }
         const [cat, act, nom] = borner(a.eventCategory, a.eventAction, a.eventName);
         const ek = `${month}|${role}|${cat}|${act}|${nom}`;
+        if (cat === 'session' && act === 'connexion') {
+          const cle = vraiTs(a);
+          if (cle && connexionsVues.has(cle)) continue;
+          if (cle) connexionsVues.add(cle);
+        }
         evAgg.set(ek, (evAgg.get(ek) || 0) + 1);
         if (cat === 'session' && act === 'connexion') {
           connexions += 1;
@@ -367,18 +429,7 @@ function build(parMois) {
           const gk = `${month}|global`;
           if (!reguliers.has(gk)) reguliers.set(gk, new Set());
           reguliers.get(gk).add(vid);
-          // La base compte le rôle ACTUEL du compte au cron du 1er, Matomo le rôle de
-          // chaque visite : un compte qui change de rôle en cours de mois serait régulier
-          // dans deux rôles. Il est rangé dans le rôle de sa dernière connexion qui en
-          // porte un (horodatage de l'action, à défaut celui de la visite). À horodatage
-          // égal, la première vue gagne : l'API Live sert les visites les plus récentes
-          // en premier.
-          if (role) {
-            const dk = `${month}|${vid}`;
-            const ts = Number(a.timestamp) || Number(v.lastActionTimestamp) || 0;
-            const cur = derniereConnexion.get(dk);
-            if (!cur || ts > cur.ts) derniereConnexion.set(dk, { ts, role });
-          }
+          // Avec un rôle, le visiteur est déjà rangé plus haut (visite authentifiée).
         }
       }
     }
@@ -427,7 +478,7 @@ function build(parMois) {
   // donc périmée que si M ET M+1 ont été relus : sinon la seule copie de l'instantané
   // officiel disparaîtrait au run suivant.
   const moisBaseRelus = new Set([...moisRelus].map(moisPrecedent).filter((p) => moisRelus.has(p)));
-  return { events, base: baseRows, kpi, moisRelus, moisBaseRelus, visites, roleRemplis, connexions, connexionsAnonymes };
+  return { events, base: baseRows, kpi, moisRelus, moisBaseRelus, visites, roleRemplis, connexions, connexionsAnonymes, visitesAuthentifieesAnonymes };
 }
 
 // Résumé des valeurs hors allowlist, remonté dans Extractions.note ET dans les logs
@@ -514,9 +565,9 @@ async function main() {
   // Des connexions sans identifiant de visiteur lisible ne peuvent venir que d'un
   // schéma Matomo qui a changé (champ renommé). Publier quand même ferait chuter le
   // RC1 à zéro en silence : c'est l'indicateur central du tableau de bord.
-  if (r.connexionsAnonymes) {
+  if (r.connexionsAnonymes || r.visitesAuthentifieesAnonymes) {
     throw new Error(
-      `Anomalie : ${r.connexionsAnonymes} connexion(s) sur ${r.connexions} sans identifiant de visiteur — ` +
+      `Anomalie : ${r.connexionsAnonymes} connexion(s) sur ${r.connexions} et ${r.visitesAuthentifieesAnonymes} visite(s) avec rôle sans identifiant de visiteur : ` +
       `le schéma Matomo a probablement changé (champ visitorId absent ?). RC1 non publié.`
     );
   }
